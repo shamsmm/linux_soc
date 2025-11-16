@@ -191,7 +191,7 @@ always_ff @(posedge clk, negedge rst_n)
         dmcontrol <= 0;
         resethaltreq <= 0;
         abstractcs <= {3'h0, 5'd0, 11'h0, 1'b0, 1'h0, 3'h0, 4'h0, 4'h3};
-        sbcs <= {3'd1, 6'b0, 1'b0, 1'b0, 1'b0, 3'd2, 1'b0, 1'b0, 3'b0, 7'd32, 5'b00100};
+        sbcs <= {3'd1, 6'b0, 1'b0, 1'b0, 1'b0, 3'd2, 1'b0, 1'b0, 3'b0, 7'd32, 5'b00111};
     end else begin
         // Read registered
         if (dmi_start && dmi_op == 1)
@@ -212,8 +212,12 @@ always_ff @(posedge clk, negedge rst_n)
         // SB
         sbcs.sbbusy <= dbus_state != BIDLE;
 
-        //if (dbus_state == ASBSIZERROR) // OpenOCD should be smart enough
-        //    sbcs.sberror <= 4;
+        if (dbus_state == BSBACCESSERROR) // OpenOCD should be smart enough, but gdb is dumb
+            sbcs.sberror <= 4;
+        else if (dbus_state == BSBBADADDRESS)
+            sbcs.sberror <= 2;
+        else if (dbus_state == BSBACCESSTIMEOUT)
+            sbcs.sberror <= 1;
         
 
         if (dbus.bdone && sbcs.sbautoincrement)
@@ -252,7 +256,7 @@ always_ff @(posedge clk, negedge rst_n)
                         dmcontrol <= 0;
                         resethaltreq <= 0;
                         abstractcs <= {3'h0, 5'd0, 11'h0, 1'b0, 1'h0, 3'h0, 4'h0, 4'h3};
-                        sbcs <= {3'd1, 6'b0, 1'b0, 1'b0, 1'b0, 3'd2, 1'b0, 1'b0, 3'b0, 7'd32, 5'b00100};
+                        sbcs <= {3'd1, 6'b0, 1'b0, 1'b0, 1'b0, 3'd2, 1'b0, 1'b0, 3'b0, 7'd32, 5'b00111};
                     end else begin
                         if (dmi_data_o_dmcontrol.setresethaltreq) begin
                             resethaltreq <= 1;
@@ -294,14 +298,25 @@ always_ff @(posedge clk, negedge rst_n)
     end
 
 // D-bus
-typedef enum logic [2:0] {BIDLE, BRSTART, BRDELAY, BRONGOING, BWSTART, BWDELAY, BWONGOING} bus_state_e;
+typedef enum logic [3:0] {BIDLE, BRSTART, BRDELAY, BRONGOING, BWSTART, BWDELAY, BWONGOING, BSBACCESSERROR, BSBBADADDRESS, BSBACCESSTIMEOUT} bus_state_e;
 bus_state_e dbus_state, next_dbus_state;
+logic [4:0] timeout;
 
 always_ff @(posedge clk or negedge rst_n) begin
-    if (!rst_n)
+    if (!rst_n) begin
         dbus_state <= BIDLE;
-    else
-        dbus_state <= next_dbus_state;
+        timeout <= 0;
+    end else begin
+        if (timeout < 20)
+            dbus_state <= next_dbus_state;
+        else
+            dbus_state <= BSBACCESSTIMEOUT;
+    
+        if (next_dbus_state == BRONGOING || next_dbus_state == BWONGOING)
+            timeout <= timeout + 1;
+        else
+            timeout <= 0;
+    end
 end
 
 always_comb begin
@@ -309,10 +324,24 @@ always_comb begin
 end
 
 logic start_dbus_r_transaction, start_dbus_w_transaction; // when sbcs written or read from data0 or written to address0
+logic dbus_req;
+always_comb dbus_req = start_dbus_r_transaction | start_dbus_w_transaction;
 
 always_comb begin
     case(dbus_state)
-        BIDLE: next_dbus_state =  start_dbus_r_transaction ? BRSTART : start_dbus_w_transaction ? BWSTART : BIDLE;
+        BIDLE: next_dbus_state = !dbus_req ? BIDLE :                                  // no request → idle
+
+                                     // 2. Check memory region
+                                     !(sbaddress0[31:28] inside {4'h3, 4'hF, 4'hE, 4'hD}) ? BSBBADADDRESS :
+
+                                     // 3. Region OK, finally choose read or write
+                                     start_dbus_r_transaction ? BRSTART :
+                                     start_dbus_w_transaction ? BWSTART :
+
+                                     BIDLE;
+        BSBACCESSERROR: next_dbus_state = BIDLE;
+        BSBACCESSTIMEOUT: next_dbus_state = BIDLE;
+        BSBBADADDRESS: next_dbus_state = BIDLE;
         BRSTART: next_dbus_state = dbus.bdone ? BRDELAY : BRONGOING;
         BWSTART: next_dbus_state = dbus.bdone ? BWDELAY : BWONGOING;
         BRDELAY: next_dbus_state = BIDLE;
@@ -329,7 +358,7 @@ always_comb begin
     dbus.ttype = (start_dbus_r_transaction | dbus_state inside {BRSTART, BRDELAY, BRONGOING}) ? READ : WRITE; // TODO: better FSM or extra reg handling?
     dbus.breq = dbus.bstart; // TODO: breq and bstart are same? either have clear sepearion in logic or collapse into one
     dbus.addr = sbaddress0;
-    dbus.tsize = WORD;
+    dbus.tsize = tsize_e'(sbcs.sbaccess);
 end
 
 endmodule
