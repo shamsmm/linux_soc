@@ -51,7 +51,8 @@ Info : JTAG tap: mychip.tap tap/device found: 0x1beef001 (mfg: 0x000 (<invalid>)
 riscv64-unknown-elf-objdump --disassembler-options=no-aliases -D test.elf
 ```
 
-## OpenOCD Hlpful COmmands
+## OpenOCD and GDB common commands
+### OpenOCD
 ```
 jtag arp_init
 irscan auto0.tap 0x11
@@ -59,7 +60,21 @@ drscan auto0.tap 41 0x04200000002
 
 mdw 0x3000000C
 mww 0xF0000000 0xDEADBEEF
+halt
+reset
+reset halt
+reg pc
+step
 ```
+### GDB
+```
+riscv64-unknown-elf-gdb -ex "target extended-remote localhost:3333"
+
+```
+
+- Make sure invalid access is errored
+- Make sure invalid access size is errored
+- Make sure no infinite loop in an FSM
 
 ## Misc
 ChatGPT wasted 4 days of my life because it couldn't concatenate numbers.
