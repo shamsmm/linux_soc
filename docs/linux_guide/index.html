@@ -1,0 +1,369 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="Interactive engineering guide to the Tang Nano 9K (GW1NR-9C) RV32 SoC and its mainline Linux bring-up plan: zoomable SoC diagram, bug overlay, Linux requirements, and phased roadmap.">
+<title>Tang Nano 9K RV32 SoC — Linux Bring-Up Guide</title>
+<meta name="claude:search" content="Engineering guide and bug report for a RISC-V RV32 SoC on the Tang Nano 9K FPGA. Shows an interactive SoC diagram with bug pins, a filterable bug list with severity, simulation evidence and fixes, Linux requirements, and a two-person roadmap with parallel work lanes. Dark technical documentation style.">
+<script>
+  (function () {
+    try {
+      var t = localStorage.getItem("soc-guide-theme");
+      if (t === "light" || t === "dark") document.documentElement.dataset.theme = t;
+    } catch (e) {}
+  })();
+</script>
+<link rel="stylesheet" href="assets/css/tokens.css">
+<link rel="stylesheet" href="assets/css/layout.css">
+<link rel="stylesheet" href="assets/css/components.css">
+<link rel="stylesheet" href="assets/css/diagram.css">
+</head>
+<body>
+
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="site-header">
+  <div class="header-inner">
+    <a class="brand" href="#overview" aria-label="Tang Nano 9K SoC guide, back to top">
+      <span class="brand-mark" aria-hidden="true">9K</span>
+      <span class="brand-text">
+        <strong>RV32 SoC · Linux bring-up</strong>
+        <span>GW1NR-9C · Tang Nano 9K</span>
+      </span>
+    </a>
+
+    <nav class="site-nav" aria-label="Guide pages">
+      <a href="#fundamentals" class="is-active" aria-current="page">Concepts</a>
+      <a href="#integration">SoC &amp; Bus</a>
+      <a href="#overview">SoC Diagram</a>
+      <a href="#bugs">Bugs</a>
+      <a href="#requirements">Linux Reqs</a>
+      <a href="#mapping">Gap &amp; Map</a>
+      <a href="#roadmap">Roadmap</a>
+    </nav>
+
+    <div class="header-actions">
+      <button class="btn btn-bugs" type="button" data-bugs-toggle aria-pressed="false"
+              data-label-show="Show bugs" data-label-hide="Hide bugs"
+              title="Pin all known defects on the diagram (B)">
+        <span class="btn-label">Show bugs</span>
+        <span class="count" data-bug-count></span>
+      </button>
+      <button class="btn btn-icon" type="button" id="theme-toggle" aria-label="Switch to light theme" title="Switch to light theme">
+        <svg class="icon-sun" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+          <circle cx="8" cy="8" r="3.1" fill="none" stroke="currentColor" stroke-width="1.5"/>
+          <path d="M8 1v1.6M8 13.4V15M1 8h1.6M13.4 8H15M2.9 2.9l1.1 1.1M12 12l1.1 1.1M13.1 2.9L12 4M4 12l-1.1 1.1"
+                fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+        </svg>
+        <svg class="icon-moon" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+          <path d="M13.4 9.6A5.6 5.6 0 0 1 6.4 2.6a5.6 5.6 0 1 0 7 7Z"
+                fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+        </svg>
+      </button>
+    </div>
+  </div>
+</header>
+
+<main class="page" id="main">
+
+  <!-- ===================== PAGE 1 · FUNDAMENTALS ===================== -->
+  <section class="section page-view is-active" id="fundamentals">
+    <div class="section-head">
+      <p class="eyebrow">01 · Start here</p>
+      <h1 class="section-title">RISC-V &amp; Linux concepts, explained from first principles</h1>
+      <p class="lede">Switch between <strong>Simple</strong> (plain-English intuition), <strong>Detailed</strong> (how the hardware implements it), and <strong>Master</strong> (RISC-V spec &amp; Linux edge cases) before diving into the SoC diagram and bug list.</p>
+    </div>
+    <div id="fundamentals-root"></div>
+  </section>
+
+  <!-- ===================== PAGE 2 · INTEGRATION & BUS ===================== -->
+  <section class="section page-view" id="integration">
+    <div class="section-head">
+      <p class="eyebrow">02 · SoC &amp; bus architecture</p>
+      <h2 class="section-title">How this RISC-V SoC is wired — I-bus, D-bus, and the custom bus protocol</h2>
+      <p class="lede">A complete walkthrough of <code>top.sv</code> and <code>soc.sv</code>, why the core splits instruction and data traffic, every signal in <code>master_bus_if</code> / <code>slave_bus_if</code>, and what each hardware block actually does.</p>
+    </div>
+    <div id="integration-root"></div>
+  </section>
+
+  <!-- ===================== PAGE 3 · OVERVIEW (DIAGRAM) ===================== -->
+  <section class="section page-view" id="overview">
+    <div class="section-head">
+      <p class="eyebrow">03 · Interactive SoC diagram</p>
+      <h2 class="section-title">A working RV32I SoC — and what stands between it and Linux</h2>
+      <p class="lede">The Tang Nano 9K build is an M-mode-only <strong>RV32I</strong> microcontroller running at <strong>3.375 MHz</strong>, with 16 KB of BRAM, a 4 KB boot ROM, JTAG debug, GPIO, and a 32-bit timer. It boots bare-metal code today. Mainline RV32 Linux needs a different machine: privilege modes, precise traps, atomics, an MMU, real RAM, and a console.</p>
+    </div>
+
+    <div class="status-strip" role="list" aria-label="Hardware budget and current clock">
+      <div class="status-cell" role="listitem">
+        <span class="k">LUT4 budget</span>
+        <span class="v">8,640</span>
+        <span class="n">GW1NR-LV9QN88PC6/I5</span>
+      </div>
+      <div class="status-cell" role="listitem">
+        <span class="k">Flip-flops</span>
+        <span class="v">6,480</span>
+        <span class="n">on-chip registers</span>
+      </div>
+      <div class="status-cell" role="listitem">
+        <span class="k">BSRAM</span>
+        <span class="v">26 × 18 Kb</span>
+        <span class="n">468 Kb · 58.5 KB</span>
+      </div>
+      <div class="status-cell" role="listitem">
+        <span class="k">Embedded PSRAM</span>
+        <span class="v">8 MB</span>
+        <span class="n">64 Mbit burst DDR</span>
+      </div>
+      <div class="status-cell" role="listitem">
+        <span class="k">SPI flash</span>
+        <span class="v">4 MB</span>
+        <span class="n">32 Mbit external</span>
+      </div>
+      <div class="status-cell" role="listitem">
+        <span class="k">CPU clock</span>
+        <span class="v">3.375 MHz</span>
+        <span class="n">27 MHz ÷ 8 (DIV_MODE)</span>
+      </div>
+    </div>
+
+    <div class="diagram-shell" id="diagram">
+      <div class="canvas-card">
+        <div class="toolbar">
+          <div class="toolbar-group" role="group" aria-label="Diagram view presets">
+            <div class="segmented" id="preset-group">
+              <button class="seg-btn is-active" type="button" data-preset="soc">Whole SoC</button>
+              <button class="seg-btn" type="button" data-preset="cpu">CPU pipeline</button>
+              <button class="seg-btn" type="button" data-preset="bus">Buses &amp; memory</button>
+              <button class="seg-btn" type="button" data-preset="dbg">Debug &amp; IRQ</button>
+            </div>
+          </div>
+          <div class="toolbar-group">
+            <div class="zoom-controls" role="group" aria-label="Zoom controls">
+              <button class="zoom-btn" type="button" data-zoom="out" aria-label="Zoom out" title="Zoom out">−</button>
+              <span class="zoom-level" id="zoom-level" aria-live="off">100%</span>
+              <button class="zoom-btn" type="button" data-zoom="in" aria-label="Zoom in" title="Zoom in">+</button>
+            </div>
+            <button class="btn btn-sm" type="button" data-zoom="reset" title="Fit the whole SoC in view">Fit</button>
+          </div>
+        </div>
+
+        <div class="viewport" id="viewport">
+          <svg id="soc-diagram" viewBox="0 0 1060 600" preserveAspectRatio="xMidYMid meet"
+               role="group" aria-label="Interactive block diagram of the Tang Nano 9K SoC. Click a block or use the inspector for a text description.">
+            <g id="scene"></g>
+          </svg>
+        </div>
+
+        <div class="legend" aria-label="Diagram legend">
+          <span class="legend-item"><span class="legend-line i"></span>I-bus (fetch)</span>
+          <span class="legend-item"><span class="legend-line d"></span>D-bus (load / store)</span>
+          <span class="legend-item"><span class="legend-line dbg"></span>Debug / DMI</span>
+          <span class="legend-item"><span class="legend-line irq"></span>Interrupts</span>
+          <span class="legend-item"><span class="legend-line fwd"></span>Forwarding</span>
+          <span class="legend-item"><span class="legend-pin"></span>Bug pin</span>
+          <span class="legend-item"><span class="legend-pin gap"></span>Test gap</span>
+        </div>
+      </div>
+
+      <aside class="inspector" id="inspector" aria-live="polite" aria-label="Component and bug inspector"></aside>
+    </div>
+
+    <div class="diagram-note">
+      <span>Scroll to zoom · drag to pan · double-click to fit</span>
+      <span>Click any block, stage, unit, or pin for an explanation</span>
+      <span>Press <span class="kbd">B</span> to toggle the bug overlay</span>
+    </div>
+
+    <div class="card" style="margin-top: 16px">
+      <h3 class="card-title">Glossary</h3>
+      <p class="card-note">Hover or focus a term for a one-line explanation.</p>
+      <div class="glossary">
+        <span class="term" tabindex="0">M / S / U modes
+          <span class="tip">Machine (firmware / OpenSBI), Supervisor (Linux kernel), and User (applications) privilege levels, with the traps and CSRs each one may use.</span>
+        </span>
+        <span class="term" tabindex="0">CSR
+          <span class="tip">Control and Status Register. Read and written with csrrw / csrrs / csrrc and their immediate forms; holds trap state, paging control, and counters.</span>
+        </span>
+        <span class="term" tabindex="0">Precise trap
+          <span class="tip">A trap that reports the exact faulting instruction PC (mepc), a cause code (mcause), and a bad address (mtval), with all earlier instructions committed.</span>
+        </span>
+        <span class="term" tabindex="0">Sv32
+          <span class="tip">RISC-V 32-bit virtual memory: a two-level page table that translates a 32-bit virtual address into a 34-bit physical address.</span>
+        </span>
+        <span class="term" tabindex="0">Megapage
+          <span class="tip">A level-1 leaf page-table entry that maps a contiguous 4 MB region. PPN[0] must be zero.</span>
+        </span>
+        <span class="term" tabindex="0">TLB
+          <span class="tip">Translation lookaside buffer: a small cache of page-table entries so most loads and fetches do not walk memory.</span>
+        </span>
+        <span class="term" tabindex="0">CLINT
+          <span class="tip">Core-Local Interruptor: the 64-bit mtime / mtimecmp timer and msip software-interrupt register block at 0x0200_0000.</span>
+        </span>
+        <span class="term" tabindex="0">PLIC
+          <span class="tip">Platform-Level Interrupt Controller: collects external device interrupts, applies priority and threshold, and delivers them with a claim / complete handshake.</span>
+        </span>
+        <span class="term" tabindex="0">NS16550A
+          <span class="tip">The classic 8250-compatible UART register layout that Linux earlycon and the 8250 serial driver expect.</span>
+        </span>
+        <span class="term" tabindex="0">PSRAM
+          <span class="tip">Pseudo-static RAM: a dense DRAM die with an on-chip refresh engine. The 8 MB die here uses a burst DDR interface with roughly 15–25 cycles of latency.</span>
+        </span>
+        <span class="term" tabindex="0">CDC
+          <span class="tip">Clock-domain crossing: a synchronised path (async FIFO or handshake) between the CPU clock and the PSRAM clk_out domain.</span>
+        </span>
+        <span class="term" tabindex="0">OpenSBI fw_payload
+          <span class="tip">Firmware image bundling the SBI runtime, the Linux kernel, and the device tree blob so one binary can be loaded at 0x8000_0000.</span>
+        </span>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== PAGE 4 · BUGS ===================== -->
+  <section class="section page-view" id="bugs">
+    <div class="section-head">
+      <p class="eyebrow">04 · Defect overlay</p>
+      <h2 class="section-title"><span data-bug-count></span> known defects, pinned to the hardware</h2>
+      <p class="lede">The original 26 were rechecked against the code after commit <code>6796869</code>, and new ones were added. Each card gives the cause, the effect on Linux, what the simulation showed and a fix. Cards are sorted by severity.</p>
+    </div>
+
+    <div class="callout err" style="margin-bottom:16px"><span class="callout-icon" aria-hidden="true">RESULT</span><div id="bug-summary"></div></div>
+
+    <div class="bug-toolbar">
+      <div class="chip-row" id="bug-filters" role="group" aria-label="Filter bugs by category"></div>
+      <button class="btn" type="button" data-bugs-toggle aria-pressed="false"
+              data-label-show="Show bugs on diagram" data-label-hide="Hide bugs on diagram">
+        <span class="btn-label">Show bugs on diagram</span>
+      </button>
+    </div>
+
+    <div class="bug-grid" id="bug-grid"></div>
+  </section>
+
+  <!-- ===================== PAGE 5 · REQUIREMENTS ===================== -->
+  <section class="section page-view" id="requirements">
+    <div class="section-head">
+      <p class="eyebrow">05 · Linux requirements</p>
+      <h2 class="section-title">What mainline RV32 Linux needs, and why</h2>
+      <p class="lede">Each requirement below is a hard dependency of the supervisor-mode platform contract that OpenSBI and the kernel assume. Remove any one of them and boot stops — or worse, memory is silently corrupted.</p>
+    </div>
+
+    <div class="callout" style="margin-bottom: 18px">
+      <span class="callout-icon" aria-hidden="true">NOTE</span>
+      <div>Mainline Linux for RV32 with an MMU expects the <strong>QEMU <code>virt</code></strong> machine model: RAM at <code>0x8000_0000</code>, CLINT at <code>0x0200_0000</code>, PLIC at <code>0x0C00_0000</code>, and an NS16550A UART at <code>0x1000_0000</code>. Matching that map lets the exact same <code>fw_payload.bin</code>, kernel <code>Image</code>, and device tree run unmodified in QEMU, Verilator, and on the FPGA.</div>
+    </div>
+
+    <div class="auto-grid" id="req-grid"></div>
+  </section>
+
+  <!-- ===================== PAGE 6 · MAPPING ===================== -->
+  <section class="section page-view" id="mapping">
+    <div class="section-head">
+      <p class="eyebrow">06 · Requirement to SoC mapping</p>
+      <h2 class="section-title">Where this SoC stands today — and where it has to land</h2>
+      <p class="lede">Side by side: what Linux assumes, what <code>src/</code> actually implements right now, and the concrete path to close each gap.</p>
+    </div>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Area</th>
+            <th>Linux requirement</th>
+            <th>This SoC today</th>
+            <th>Status</th>
+            <th>Path to close</th>
+          </tr>
+        </thead>
+        <tbody id="map-tbody"></tbody>
+      </table>
+    </div>
+
+    <div class="table-legend">
+      <span><span class="dot broken"></span> Broken — exists but violates the ISA or hangs</span>
+      <span><span class="dot partial"></span> Partial — some pieces present</span>
+      <span><span class="dot missing"></span> Missing — not implemented</span>
+      <span><span class="dot stub"></span> Stub — placeholder only</span>
+    </div>
+
+    <div class="split" style="margin-top: 18px">
+      <div class="card">
+        <h3 class="card-title">Target memory map <span class="muted" style="font-weight: 400">(QEMU <code>virt</code>-aligned)</span></h3>
+        <p class="card-note" style="margin-bottom: 10px">The same image must boot in QEMU, Verilator, and on the board without rebuilding.</p>
+        <div class="table-wrap">
+          <table class="mem-table">
+            <thead>
+              <tr><th>Region</th><th>Base</th><th>Size</th><th>Purpose</th></tr>
+            </thead>
+            <tbody id="mem-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3 class="card-title">Suggested 8 MB PSRAM layout</h3>
+        <p class="card-note">The default RV32 <code>FW_PAYLOAD_OFFSET = 0x400000</code> wastes half of the 8 MB die and must be lowered to <code>0x40000–0x100000</code>.</p>
+        <div class="psram" id="psram-list"></div>
+        <p class="note">Fallback: if 8 MB proves too tight for MMU Linux, mainline 2025/2026 RV32 <code>nommu</code> (6.6 / 6.18 LTS with <code>elf2flt</code> / FDPIC userspace) is a viable reduced target.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== PAGE 7 · ROADMAP ===================== -->
+  <section class="section page-view" id="roadmap">
+    <div class="section-head">
+      <p class="eyebrow">07 · Phased bring-up</p>
+      <h2 class="section-title">From broken traps to a Linux shell, one gate at a time</h2>
+      <p class="lede">Verilator-first with hard pass/fail gates, while a parallel Gowin synthesis track keeps the design inside the GW1NR-9C area budget.</p>
+    </div>
+
+    <div class="callout warn" style="margin-bottom: 4px">
+      <span class="callout-icon" aria-hidden="true">PARALLEL</span>
+      <div><strong>Area gate from P1 onward:</strong> after every milestone, synthesize for <code>GW1NR-LV9QN88PC6/I5</code> and check LUT4, FF, and BSRAM against <strong>8,640 LUT4 · 6,480 FF · 26 BSRAM</strong> and the <strong>8 MB PSRAM</strong> interface. If the budget saturates late, strip the JTAG debug module or shrink caches and the TLB early rather than discovering it at P6.</div>
+    </div>
+
+    <div id="plan-root"></div>
+    <div class="timeline" id="timeline"></div>
+  </section>
+
+  <!-- ===================== PAGER BAR ===================== -->
+  <nav class="pager-bar" aria-label="Page navigation">
+    <button class="pager-btn prev" type="button" id="pager-prev">
+      <span aria-hidden="true">←</span>
+      <span><span class="pager-dir">Previous</span><span class="pager-label">Start</span></span>
+    </button>
+    <span class="pager-status" id="pager-status">Page 1 of 7</span>
+    <button class="pager-btn next" type="button" id="pager-next">
+      <span><span class="pager-dir">Next</span><span class="pager-label">SoC &amp; Bus</span></span>
+      <span aria-hidden="true">→</span>
+    </button>
+  </nav>
+
+</main>
+
+<footer class="site-footer">
+  <div class="footer-inner">
+    <span>Built offline from <code>LINUX_PLAN.md</code> and the RTL in <code>src/</code>. No CDNs, no network calls.</span>
+    <span>Tang Nano 9K · GW1NR-LV9QN88PC6/I5 · RV32IMA / Sv32 bring-up</span>
+  </div>
+</footer>
+
+<noscript>
+  <p class="noscript">This guide renders its diagram, bug catalog, tables, and roadmap with JavaScript. Enable JavaScript to use the interactive view; the page is still 100% local and offline.</p>
+</noscript>
+
+<script src="assets/js/data/components.js"></script>
+<script src="assets/js/data/bugs.js"></script>
+<script src="assets/js/data/bugs-extra.js"></script>
+<script src="assets/js/data/requirements.js"></script>
+<script src="assets/js/data/mapping.js"></script>
+<script src="assets/js/data/phases.js"></script>
+<script src="assets/js/data/plan.js"></script>
+<script src="assets/js/data/fundamentals.js"></script>
+<script src="assets/js/data/integration.js"></script>
+<script src="assets/js/sections.js"></script>
+<script src="assets/js/diagram.js"></script>
+<script src="assets/js/app.js"></script>
+</body>
+</html>

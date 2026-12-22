@@ -1,0 +1,28 @@
+--- a/src/memory_wrapped.sv
++++ b/src/memory_wrapped.sv
+@@ -68,7 +68,7 @@
+         end
+         HALFWORD: begin
+             if (dbus.addr[0] == 1'b0)
+-                dbus.rdata = dbus.addr[0] ? {16'b0, douta[15:0]} : {16'b0, douta[31:16]};
++                dbus.rdata = dbus.addr[1] ? {16'b0, douta[31:16]} : {16'b0, douta[15:0]};
+             else
+                 rerror = 1;
+         end
+@@ -91,14 +91,14 @@
+     .ocea(1'b1), //input ocea
+     .cea(dbus.ss), //input cea
+     .reseta(1'b0), //input reseta
+-    .wrea(dbus.bstart && dbus.ttype == WRITE), //input wrea
++    .wrea({4{dbus.bstart && dbus.ttype == WRITE}} & (dbus.tsize==WORD ? 4'hF : dbus.tsize==HALFWORD ? 4'h3 << dbus.addr[1:0] : 4'h1 << dbus.addr[1:0])), //input wrea
+     .clkb(clk), //input clkb
+     .oceb(1'b1), //input oceb
+     .ceb(ibus.ss), //input ceb
+     .resetb(1'b0), //input resetb
+     .wreb(1'b0), //input wreb
+     .ada(dbus.addr[13:2]), //input [11:0] ada
+-    .dina(dbus.wdata), //input [31:0] dina
++    .dina(dbus.tsize==WORD ? dbus.wdata : dbus.tsize==HALFWORD ? {2{dbus.wdata[15:0]}} : {4{dbus.wdata[7:0]}}), //input [31:0] dina
+     .adb(ibus.addr[13:2]), //input [11:0] adb
+     .dinb(32'b0) //input [31:0] dinb
+ );

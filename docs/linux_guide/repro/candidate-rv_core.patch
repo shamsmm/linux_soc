@@ -1,0 +1,123 @@
+--- a/rv_core.sv
++++ b/rv_core.sv
+@@ -92,7 +92,7 @@
+     running = hstate == NORMAL;
+     resumeack = hstate == RESUMING;
+     reset = hstate == RESET;
+-    dbg_regout = dbg_arcc.regno[15] ? rf_r1 : csr_read;
++    dbg_regout = dbg_arcc.regno[12] ? rf_r1 : csr_read;
+     
+     case(hstate)
+         RESET: next_hstate = (resethaltreq | haltreq) ? HALTING : NORMAL;
+@@ -133,7 +133,7 @@
+         dbg_cause = 4;
+ 
+     sync_int =  ma_wb.ecall | ma_wb.illegal_instruction;
+-    async_int = (irq_ext | mip.MEIP) | (irq_timer | mip.MTIP) | (irq_sw | mip.MSIP);
++    async_int = dbus_state==IDLE && !start_dbus_transaction && !ma_wb.csr_wr && !ma_wb.mret && ((irq_ext | mip.MEIP) | (irq_timer | mip.MTIP) | (irq_sw | mip.MSIP));
+     dbg_int = hstate == HALTING | wb_dbg_step | ma_wb.ebreak; // explicit debug halt request or single stepping not masked
+ end
+ 
+@@ -144,10 +144,10 @@
+     pc_to_store <= 0;
+     
+     if (wb_dbg_step | sync_int | ma_wb.ebreak) // dbg_int is wb_dbg_step | halting
+-        pc_to_store <= ibus.addr + 4; // gauranteed as there is only one instruction in pipeline, instructions are bubbled
++        pc_to_store <= wb_dbg_step & ~ma_wb.ebreak ? ma_wb.next_pc : ma_wb.pc; // gauranteed as there is only one instruction in pipeline, instructions are bubbled
+         // TODO: why synchronous interrupt does not need + 4 ?
+     else if (dbg_int | async_int)
+-        pc_to_store <= ma_wb.pc != 0 ? ma_wb.pc : (ex_ma.pc != 0 ? ex_ma.pc : (id_ex.pc != 0 ? id_ex.pc : (if_id.pc != 0 ? if_id.pc : ibus.addr)));
++        pc_to_store <= ma_wb.pc != 0 ? ma_wb.next_pc : (ex_ma.pc != 0 ? ex_ma.pc : (id_ex.pc != 0 ? id_ex.pc : (if_id.pc != 0 ? if_id.pc : ibus.addr)));
+ 
+     if (mstatus.MIE) begin
+         if (sync_int) begin
+@@ -212,7 +212,7 @@
+ // this is just to keep track of bus state. when halted forget about bus state
+ always_comb begin
+     case(dbus_state)
+-        IDLE: next_dbus_state =  start_dbus_transaction && !haltreq ? START : IDLE;
++        IDLE: next_dbus_state =  start_dbus_transaction && !haltreq && !flush ? START : IDLE;
+         START: next_dbus_state = haltreq ? IDLE : (dbus.bdone ? DELAY : ONGOING);
+         DELAY: next_dbus_state = IDLE;
+         ONGOING: next_dbus_state = haltreq ? IDLE : (dbus.bdone ? IDLE : ONGOING);
+@@ -603,7 +603,7 @@
+         if_id <= 0;
+     else begin
+         if_id <= '0; // zero out everything
+-        if_id.step <= dcsr.step; // from debug csr
++        if_id.step <= dcsr.step & ~bubble_instruction; // from debug csr
+         if_id.instruction <= instruction; // combinational, preserve in stall
+         if_id.pc <= instruction_pc;
+         if (opcode[1:0] == 2'b11)
+@@ -846,8 +846,8 @@
+                 3'b001: ex_ma.branch <= !(alu_out_z); // BNEQ
+                 3'b100: ex_ma.branch <= (alu_out_n ^ alu_out_overflow); // BLT
+                 3'b101: ex_ma.branch <= !(alu_out_n ^ alu_out_overflow); // BGE
+-                3'b110: ex_ma.branch <= !alu_out_c; // BLTU
+-                3'b111: ex_ma.branch <= alu_out_c; // BGEU
++                3'b110: ex_ma.branch <= alu_out_c;
++                3'b111: ex_ma.branch <= !alu_out_c;
+                 default: ex_ma.branch <= 0;
+             endcase
+ 
+@@ -948,7 +948,7 @@
+                 3'b001: rf_wrdata = {{16{ma_wb.mem_rdata[15]}}, ma_wb.mem_rdata[15:0]}; // LH
+                 3'b010: rf_wrdata = ma_wb.mem_rdata; // LW
+                 3'b100: rf_wrdata = {{24{1'b0}}, ma_wb.mem_rdata[7:0]}; // LBU
+-                3'b101: rf_wrdata = {{16{ma_wb.mem_rdata[15]}}, ma_wb.mem_rdata[15:0]}; // LHU
++                3'b101: rf_wrdata = {16'b0, ma_wb.mem_rdata[15:0]}; // LHU
+                 default: rf_wrdata = 32'b0;
+             endcase
+         OP_IMM: rf_wrdata = ma_wb.alu_out;
+@@ -978,7 +978,7 @@
+     .rd( halted ? dbg_arcc.regno[4:0] : ma_wb.rf_rd),
+ 
+     // input MA/WB
+-    .wr(halted ? (dbg_arcc.transfer & dbg_arcc.write & dbg_arcc.regno[15]) : ma_wb.rf_wr), // state changing
++    .wr(halted ? (dbg_arcc.transfer & dbg_arcc.write & dbg_arcc.regno[12]) : ma_wb.rf_wr), // state changing
+     .wrdata(halted ? dbg_rwrdata : rf_wrdata),
+ 
+     // output ID/EX
+@@ -1000,7 +1000,7 @@
+     .rst_n(rst_n),
+ 
+     // input EX/MA
+-    .wr(halted ? (dbg_arcc.transfer & dbg_arcc.write & ~dbg_arcc.regno[15]) : ma_wb.csr_wr),
++    .wr(halted ? (dbg_arcc.transfer & dbg_arcc.write & ~dbg_arcc.regno[12]) : ma_wb.csr_wr),
+ 
+     // input ID/EX
+     .address(halted ? (dbg_arcc.regno[11:0]) : csr_addr),
+--- a/alu.sv
++++ b/alu.sv
+@@ -14,7 +14,7 @@
+ 
+ assign negative = out[31];
+ assign zero = out == 0;
+-assign overflow = (in1[31] == in2[31]) && (in1[31] != out[31]);
++assign overflow = (funct7[30] ? in1[31] != in2[31] : in1[31] == in2[31]) && (in1[31] != out[31]);
+ 
+ always_comb begin
+     out = 0;
+@@ -24,11 +24,11 @@
+         7'b0000000: begin
+             case(funct3)
+                 3'b000: {carry, out} = 33'(in1) + in2; // ADD/ADDI
+-                3'b001: out = !use_shamt ? in1 << in2 : in1 << shamt ; // SLL/SLLI
++                3'b001: out = !use_shamt ? in1 << in2[4:0] : in1 << shamt ; // SLL/SLLI
+                 3'b010: out = {{31{1'b0}}, $signed(in1) < $signed(in2)}; // SLT/SLTI
+                 3'b011: out = {{31{1'b0}}, in1 < in2}; // SLTU/SLTIU
+                 3'b100: out = in1 ^ in2; // XOR/XORI
+-                3'b101: out = !use_shamt ? in1 >> in2 : in1 >> shamt; // SRL/SRLI
++                3'b101: out = !use_shamt ? in1 >> in2[4:0] : in1 >> shamt; // SRL/SRLI
+                 3'b110: out = in1 | in2; // OR/ORI
+                 3'b111: out = in1 & in2; // AND/ANDI
+             endcase
+@@ -36,7 +36,7 @@
+         7'b0100000: begin
+             case(funct3)
+                 3'b000: {carry, out} = 33'(in1) - in2; // SUB
+-                3'b101: out = !use_shamt ? in1 >>> in2 : in1 >>> shamt; // SRA/SRAI
++                3'b101: out = $signed(in1) >>> (use_shamt ? shamt : in2[4:0]); // SRA/SRAI
+                 default:;
+             endcase
+         end
