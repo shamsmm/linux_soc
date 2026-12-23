@@ -9,7 +9,7 @@
         <File path="src/dtm_jtag.sv" type="file.verilog" enable="1"/>
         <File path="src/fifo_hs/fifo_hs.v" type="file.verilog" enable="1"/>
         <File path="src/gowin_clkdiv/gowin_clkdiv.v" type="file.verilog" enable="1"/>
-        <File path="src/gowin_dpb/gowin_dpb.v" type="file.verilog" enable="1"/>
+        <File path="src/ram_dpb.sv" type="file.verilog" enable="1"/>
         <File path="src/gowin_prom/gowin_prom.v" type="file.verilog" enable="1"/>
         <File path="src/gpio_wrapped.sv" type="file.verilog" enable="1"/>
         <File path="src/interconnect/dbus_interconnect.sv" type="file.verilog" enable="1"/>

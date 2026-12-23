@@ -22,6 +22,7 @@ module dm(
     // abstract command
     output access_register_command_control_t dbg_arcc,
     input logic [31:0] dbg_regout,
+    input logic dbg_regvalid, // register in dbg_arcc exists
     output logic [31:0] dbg_rwrdata,
 
     // Platform 
@@ -78,6 +79,7 @@ typedef enum logic [3:0] {
     AREGACCESS,
     AEXECUTING,
     ANOTHALTED,
+    ANOREGISTER,
     AFINISHREGACCESS
 } astate_e;
 
@@ -94,16 +96,21 @@ always_comb begin
 
     case(astate)
         AIDLE: next_astate = dmi_start && dmi_op == 2 && dmi_address == 7'h17 && abstractcs.cmderr == 0 ? APARSE : AIDLE;
-        APARSE: next_astate = command.cmdtype == 0 ? (halted ? (arcc.aarsize == 2 ? AREGACCESS : ANOTSUPPORTED) : ANOTHALTED) : ANOTSUPPORTED;
+        APARSE: next_astate = command.cmdtype == 0 ? (arcc_supported ? (halted ? AREGACCESS : ANOTHALTED) : ANOTSUPPORTED) : ANOTSUPPORTED;
         ANOTHALTED: next_astate = AIDLE;
         ANOTSUPPORTED: next_astate = AIDLE;
-        AREGACCESS: next_astate = AFINISHREGACCESS;
+        AREGACCESS: next_astate = (arcc.transfer && !dbg_regvalid) ? ANOREGISTER : AFINISHREGACCESS;
+        ANOREGISTER: next_astate = AIDLE;
         AFINISHREGACCESS: next_astate = AIDLE;
         default: next_astate = AIDLE;
     endcase
 end
 
 access_register_command_control_t arcc;
+
+// 32-bit registers only, no program buffer to execute
+logic arcc_supported;
+always_comb arcc_supported = (!arcc.transfer || arcc.aarsize == 2) && !arcc.postexec && !arcc.aarpostincrement;
 
 // Register Access
 always_comb begin
@@ -163,17 +170,18 @@ dmcontrol_t dmi_data_o_dmcontrol;
 abstractcs_t dmi_data_o_abstracts;
 sbcs_t dmi_data_o_sbcs;
 
-enum logic {TIDLE, TACTION} toggle_haltreq, toggle_resume;
+enum logic {TIDLE, TACTION} toggle_resume;
 
 always_ff @(posedge clk, negedge rst_n)
     if (!rst_n) begin
-        toggle_haltreq <= TIDLE;
+        haltreq <= 0;
         toggle_resume <= TIDLE;
     end else begin
-        if (dmi_start && dmi_op == 2 && dmi_address == 7'h10 && dmi_data_o_dmcontrol.haltreq)
-            toggle_haltreq <= TACTION;
-        else if (toggle_haltreq == TACTION)
-            toggle_haltreq <= TIDLE;
+        // Keep asking, the core may have to finish a bus access first
+        if (dmi_start && dmi_op == 2 && dmi_address == 7'h10)
+            haltreq <= dmi_data_o_dmcontrol.haltreq && dmi_data_o_dmcontrol.dmactive;
+        else if (halted)
+            haltreq <= 0;
 
         if (dmi_start && dmi_op == 2 && dmi_address == 7'h10 && dmi_data_o_dmcontrol.resumereq)
             toggle_resume <= TACTION;
@@ -183,7 +191,6 @@ always_ff @(posedge clk, negedge rst_n)
 
 always_comb begin 
     resumereq = toggle_resume == TACTION;
-    haltreq = toggle_haltreq == TACTION;
 end
 
 always_ff @(posedge clk, negedge rst_n)
@@ -210,36 +217,42 @@ always_ff @(posedge clk, negedge rst_n)
             endcase
 
         // SB
-        sbcs.sbbusy <= dbus_state != BIDLE;
+        sbcs.sbbusy <= sb_busy;
 
         if (dbus_state == BSBACCESSERROR) // OpenOCD should be smart enough, but gdb is dumb
             sbcs.sberror <= 4;
+        else if (dbus_state == BSBALIGNERROR)
+            sbcs.sberror <= 3;
         else if (dbus_state == BSBBADADDRESS)
             sbcs.sberror <= 2;
         else if (dbus_state == BSBACCESSTIMEOUT)
             sbcs.sberror <= 1;
         
 
-        if (dbus.bdone && sbcs.sbautoincrement)
-            sbaddress0 <= sbaddress0 + 4; // always 32-bit access, so we increment by 4 bytes
+        if (sb_finished && sbcs.sbautoincrement)
+            sbaddress0 <= sbaddress0 + (32'd1 << sbcs.sbaccess); // by the size of the access
+
+        if (sb_finished && !sb_write)
+            sbdata0 <= dbus.rdata;
 
         start_dbus_r_transaction <= 0;
         start_dbus_w_transaction <= 0;
-        if (sbcs.sberror == 0 && sbcs.sbbusyerror == 0) begin
+        if (sb_touched && sb_busy)
+            sbcs.sbbusyerror <= 1; // came too early, nothing else happens
+        else if (sbcs.sberror == 0 && sbcs.sbbusyerror == 0) begin
             if ((dmi_start && dmi_op == 2 && dmi_address == 7'h39 && sbcs.sbreadonaddr) || (dmi_start && dmi_op == 1 && dmi_address == 7'h3C && sbcs.sbreadondata))
                 start_dbus_r_transaction <= 1;
             else if (dmi_start && dmi_op == 2 && dmi_address == 7'h3C)
                 start_dbus_w_transaction <= 1;
         end
 
-        if (dbus.bdone && (dbus_state == BRONGOING || dbus_state == BRDELAY))
-            sbdata0 <= dbus.rdata;
-
         // Rest
         if (astate == AFINISHREGACCESS && dbg_arcc.transfer & !dbg_arcc.write) // read from it
             data0 <= dbg_regout;
         
-        if (astate != AIDLE && ((dmi_address == 7'h17 || dmi_address == 7'h16 || dmi_address == 7'h18) && dmi_start && dmi_op == 2 || dmi_start && (dmi_address == 7'h04 || dmi_address == 7'h05 || dmi_address == 7'h06)))
+        abstractcs.busy <= astate != AIDLE;
+
+        if (abstractcs.cmderr == 0 && astate != AIDLE && ((dmi_address == 7'h17 || dmi_address == 7'h16 || dmi_address == 7'h18) && dmi_start && dmi_op == 2 || dmi_start && (dmi_address == 7'h04 || dmi_address == 7'h05 || dmi_address == 7'h06)))
             abstractcs.cmderr <= 3'd1;
 
         if (astate == ANOTSUPPORTED)
@@ -247,6 +260,9 @@ always_ff @(posedge clk, negedge rst_n)
 
         if (astate == ANOTHALTED)
             abstractcs.cmderr <= 3'd4;
+
+        if (astate == ANOREGISTER)
+            abstractcs.cmderr <= 3'd3; // same as what an access from the hart gives: exception
 
         if (dmi_start && dmi_op == 2) begin
             case(dmi_address)
@@ -271,92 +287,98 @@ always_ff @(posedge clk, negedge rst_n)
                     end
                 end
                 7'h16: begin
-                    if (dmi_data_o_abstracts.cmderr == 3'b111)
-                        abstractcs.cmderr <= 0;
+                    abstractcs.cmderr <= abstractcs.cmderr & ~dmi_data_o_abstracts.cmderr; // W1C
                 end
                 7'h17: command <= dmi_data_o;
                 7'h04: data0 <= dmi_data_o;
                 7'h05: data1 <= dmi_data_o;
                 7'h06: data2 <= dmi_data_o;
                 7'h38: begin
-                    if (dmi_data_o_sbcs.sberror == 3'b111)
-                        sbcs.sberror <= 0;
+                    sbcs.sberror <= sbcs.sberror & ~dmi_data_o_sbcs.sberror; // W1C
 
                     if (dmi_data_o_sbcs.sbbusyerror == 1'b1)
-                        sbcs.sbbusyerror <= 0; // TODO: isa OpenOCD is smart enough to not cause this
+                        sbcs.sbbusyerror <= 0;
 
                     sbcs.sbreadonaddr <= dmi_data_o_sbcs.sbreadonaddr;
                     sbcs.sbaccess <= dmi_data_o_sbcs.sbaccess;
                     sbcs.sbautoincrement <= dmi_data_o_sbcs.sbautoincrement;
                     sbcs.sbreadondata <= dmi_data_o_sbcs.sbreadondata;
                 end
-                7'h39: sbaddress0 <= dmi_data_o;
-                7'h3C: sbdata0 <= dmi_data_o;
+                7'h39: if (!sb_busy) sbaddress0 <= dmi_data_o;
+                7'h3C: if (!sb_busy) sbdata0 <= dmi_data_o;
                 default:;
             endcase
         end
     end
 
 // D-bus
-typedef enum logic [3:0] {BIDLE, BRSTART, BRDELAY, BRONGOING, BWSTART, BWDELAY, BWONGOING, BSBACCESSERROR, BSBBADADDRESS, BSBACCESSTIMEOUT} bus_state_e;
+typedef enum logic [2:0] {BIDLE, BSTART, BONGOING, BSBACCESSERROR, BSBALIGNERROR, BSBBADADDRESS, BSBACCESSTIMEOUT} bus_state_e;
 bus_state_e dbus_state, next_dbus_state;
 logic [4:0] timeout;
+
+logic start_dbus_r_transaction, start_dbus_w_transaction; // when sbcs written or read from data0 or written to address0
+logic sb_write; // direction of the access in progress
+logic sb_busy, sb_touched, sb_finished, sb_misaligned;
+
+always_comb begin
+    sb_busy = dbus_state != BIDLE || start_dbus_r_transaction || start_dbus_w_transaction;
+    sb_touched = dmi_start && ((dmi_op == 2 && dmi_address == 7'h39) || (dmi_op inside {1, 2} && dmi_address == 7'h3C));
+    sb_finished = dbus.bdone && !dbus.berror && ((dbus_state == BSTART && dbus.bgnt) || dbus_state == BONGOING);
+    sb_misaligned = (sbcs.sbaccess == 1 && sbaddress0[0]) || (sbcs.sbaccess == 2 && sbaddress0[1:0] != 0);
+end
 
 always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
         dbus_state <= BIDLE;
+        sb_write <= 0;
         timeout <= 0;
     end else begin
-        if (timeout < 20)
-            dbus_state <= next_dbus_state;
-        else
-            dbus_state <= BSBACCESSTIMEOUT;
-    
-        if (next_dbus_state == BRONGOING || next_dbus_state == BWONGOING)
-            timeout <= timeout + 1;
+        dbus_state <= next_dbus_state;
+
+        if (dbus_state == BIDLE)
+            sb_write <= start_dbus_w_transaction;
+
+        if (dbus_state inside {BSTART, BONGOING})
+            timeout <= timeout + 5'd1;
         else
             timeout <= 0;
     end
 end
 
 always_comb begin
-    dbus.bstart = dbus_state == BRSTART || dbus_state == BWSTART;
-end
-
-logic start_dbus_r_transaction, start_dbus_w_transaction; // when sbcs written or read from data0 or written to address0
-logic dbus_req;
-always_comb dbus_req = start_dbus_r_transaction | start_dbus_w_transaction;
-
-always_comb begin
     case(dbus_state)
-        BIDLE: next_dbus_state = !dbus_req ? BIDLE :                                  // no request → idle
+        BIDLE: begin
+            if (!(start_dbus_r_transaction | start_dbus_w_transaction))
+                next_dbus_state = BIDLE;
+            else if (sbcs.sbaccess > 2)
+                next_dbus_state = BSBACCESSERROR;
+            else if (sb_misaligned)
+                next_dbus_state = BSBALIGNERROR;
+            else
+                next_dbus_state = BSTART;
+        end
+        BSTART, BONGOING: begin
+            if (dbus_state == BSTART && !dbus.bgnt) // core is using the bus
+                next_dbus_state = BSTART;
+            else if (dbus.berror)
+                next_dbus_state = BSBBADADDRESS;
+            else if (dbus.bdone)
+                next_dbus_state = BIDLE;
+            else
+                next_dbus_state = BONGOING;
 
-                                     // 2. Check memory region
-                                     !(sbaddress0[31:28] inside {4'h3, 4'hF, 4'hE, 4'hD}) ? BSBBADADDRESS :
-
-                                     // 3. Region OK, finally choose read or write
-                                     start_dbus_r_transaction ? BRSTART :
-                                     start_dbus_w_transaction ? BWSTART :
-
-                                     BIDLE;
-        BSBACCESSERROR: next_dbus_state = BIDLE;
-        BSBACCESSTIMEOUT: next_dbus_state = BIDLE;
-        BSBBADADDRESS: next_dbus_state = BIDLE;
-        BRSTART: next_dbus_state = dbus.bdone ? BRDELAY : BRONGOING;
-        BWSTART: next_dbus_state = dbus.bdone ? BWDELAY : BWONGOING;
-        BRDELAY: next_dbus_state = BIDLE;
-        BWDELAY: next_dbus_state = BIDLE;
-        BRONGOING: next_dbus_state = dbus.bdone ? BIDLE : BRONGOING;
-        BWONGOING: next_dbus_state = dbus.bdone ? BIDLE : BWONGOING;
-        default: next_dbus_state = BIDLE;
+            if (timeout >= 20 && !dbus.bdone)
+                next_dbus_state = BSBACCESSTIMEOUT;
+        end
+        default: next_dbus_state = BIDLE; // errors are stored in sbcs in this cycle
     endcase
 end
 
 always_comb begin
     dbus.wdata = sbdata0; // always writing from data in register
-    // dbus.bstart = ; handle by FSM
-    dbus.ttype = (start_dbus_r_transaction | dbus_state inside {BRSTART, BRDELAY, BRONGOING}) ? READ : WRITE; // TODO: better FSM or extra reg handling?
-    dbus.breq = dbus.bstart; // TODO: breq and bstart are same? either have clear sepearion in logic or collapse into one
+    dbus.bstart = dbus_state == BSTART;
+    dbus.ttype = sb_write ? WRITE : READ;
+    dbus.breq = dbus_state inside {BSTART, BONGOING};
     dbus.addr = sbaddress0;
     dbus.tsize = tsize_e'(sbcs.sbaccess);
 end

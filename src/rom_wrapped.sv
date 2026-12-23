@@ -28,6 +28,8 @@ always_comb begin
     endcase
 end
 
+assign bus.berror = bus.addr[27:12] != 0; // outside of the 4KB
+
 Gowin_pROM wrapped_mem(
     .dout(bus.rdata), //output [31:0] dout
     .clk(clk), //input clk

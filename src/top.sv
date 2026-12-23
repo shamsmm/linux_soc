@@ -23,10 +23,10 @@ assign rst_n = !ndmreset & sysrst_n;
 Gowin_CLKDIV divider0 (
     .clkout(clk), //output clkout
     .hclkin(sysclk), //input hclkin
-    .resetn(rst_n) //input resetn
+    .resetn(sysrst_n) //input resetn. Not ndmreset: the debug module needs this clock to clear it
 );
 
-soc #(.CDC("REG")) soc(.*); // The SoC
+soc soc(.*); // The SoC
 
 TBUF jtag_tdo (
   .I    (tdo),      // Input data

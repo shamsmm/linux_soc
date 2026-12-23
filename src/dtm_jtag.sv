@@ -1,4 +1,4 @@
-module dtm_jtag #(parameter string CDC = "REG") (
+module dtm_jtag (
     // JTAG signals
     output logic tdo,
     output logic tdo_en,
@@ -29,7 +29,7 @@ logic [0:0] bypass;
 localparam int unsigned IDCODE_VALUE = 32'h1BEEF001;
 
 typedef enum logic [5:0] {
-    BYPASS  = 6'h00,
+    BYPASS  = 6'h3F, // all ones by the JTAG standard, unknown instructions do the same
     IDCODE  = 6'h01,
     DTM     = 6'h10,
     DMI     = 6'h11
@@ -53,96 +53,63 @@ typedef struct packed {
     logic [3:0] version;
 } dtmcs_t;
 
-typedef struct packed {
-    //logic [1:0] op; // leave it to other variables
-    logic [33:2] data;
-    logic [7+33:34] address;
-} dmi_without_op_t;  
+// Crossing between tclk and clk: the sender keeps its data stable and flips one bit,
+// only that bit goes through the synchronizers. Request and response bits differ while a transaction is running.
+logic req, ack; // req flips in tclk domain, ack flips in clk domain
+logic [2:0] req_sync;
+logic [1:0] ack_sync;
+logic [40:0] dmi_request; // stable from before req flips until the next request
+logic [33:2] dmi_response; // stable from before ack flips until the next response
+logic dmi_busy;
 
-typedef enum logic [1:0] {
-    IDLE,
-    START,
-    EXECUTING,
-    FINISH
-} fsm_state_e;
-
-fsm_state_e fsm_state, next_fsm_state;
-logic [1:0] fsm_state_ff2, next_fsm_state_ff2;
-
-generate
-    if (CDC == "REG") begin
-        reg [1:0] fsm_state_ff1;
-
-        always @(posedge tclk) begin
-            fsm_state_ff1 <= fsm_state;     // First sync stage
-            fsm_state_ff2 <= fsm_state_ff1; // Second sync stage
-        end
-
-        // Define internal synchronization registers
-        struct packed {jtag_state_t state; logic[5:0] ir; logic [1:0] dmiop; logic dmihardreset;} tclk_signals_ff1; //4+6+2+1 13 bits to cross domain
-
-        always @(posedge clk) begin
-            tclk_signals_ff1 <= tclk_signals;     // First stage sync
-            tclk_signals_ff2 <= tclk_signals_ff1; // Second stage sync
-        end
-    end else if (CDC == "IP") begin
-        FIFO_HS_Top fsm_state_cdc(
-            .Data(fsm_state),
-            .WrClk(clk),
-            .RdClk(tclk),
-            .WrEn(1'b1),
-            .RdEn(1'b1),
-            .Almost_Empty(),
-            .Almost_Full(),
-            .Q(fsm_state_ff2),
-            .Empty(),
-            .Full()
-        );
-        FIFO_HS_Top next_fsm_state_cdc(
-            .Data({tclk_signals.state, tclk_signals.ir, tclk_signals.dmiop, tclk_signals.dmihardreset}),
-            .WrClk(tclk),
-            .RdClk(clk),
-            .WrEn(1'b1),
-            .RdEn(1'b1),
-            .Almost_Empty(),
-            .Almost_Full(),
-            .Q(tclk_signals_ff2),
-            .Empty(),
-            .Full()
-        );
-    end
-endgenerate
-
-struct packed {jtag_state_t state; logic[5:0] ir; logic [1:0] dmiop; logic dmihardreset;} tclk_signals, tclk_signals_ff2;
-
-always_comb tclk_signals = {state, ir, dr[1:0], dr[17]};
+logic cdc_rst_n; // both sides together, or they would disagree on what is pending
+assign cdc_rst_n = trst & rst_n;
 
 always_comb begin
-    dmi_start = fsm_state == START;
-
-    case(fsm_state)
-        IDLE: next_fsm_state = (tclk_signals_ff2.state == UPDATE_DR && tclk_signals_ff2.ir == DMI && (tclk_signals_ff2.dmiop == 2'd1 || tclk_signals_ff2.dmiop == 2'd2)) ? START : IDLE;
-        START: next_fsm_state = EXECUTING;
-        EXECUTING: next_fsm_state = dmi_finish ? FINISH : EXECUTING;
-        FINISH: next_fsm_state = tclk_signals_ff2.state != UPDATE_DR ? IDLE : FINISH;
-        default: next_fsm_state = IDLE;
-    endcase    
+    {dmi_address, dmi_data_o, dmi_op} = dmi_request;
+    dmi_start = req_sync[2] != req_sync[1];
+    dmi_busy = req != ack_sync[1];
 end
 
-always_ff @(posedge clk, negedge rst_n) begin
-    if (!rst_n) begin
-        fsm_state <= IDLE;
+always_ff @(posedge clk, negedge cdc_rst_n)
+    if (!cdc_rst_n) begin
+        req_sync <= 0;
+        ack <= 0;
+        dmi_response <= 0;
     end else begin
-        if (tclk_signals_ff2.state == UPDATE_DR && tclk_signals_ff2.ir == DTM && tclk_signals_ff2.dmihardreset)
-            fsm_state <= IDLE;
-        else
-            fsm_state <= next_fsm_state;
+        req_sync <= {req_sync[1:0], req};
+        if (dmi_finish) begin
+            dmi_response <= dmi_data_i;
+            ack <= !ack;
+        end
     end
-end
+
+always_ff @(posedge tclk, negedge cdc_rst_n)
+    if (!cdc_rst_n)
+        ack_sync <= 0;
+    else
+        ack_sync <= {ack_sync[0], ack};
+
+always_ff @(negedge tclk, negedge cdc_rst_n)
+    if (!cdc_rst_n) begin
+        req <= 0;
+        dmi_request <= 0;
+    end else if (state == UPDATE_DR && ir == DMI && dr[1:0] inside {2'd1, 2'd2} && dmistat == NOERROR && !dmi_busy) begin
+        dmi_request <= dr;
+        req <= !req;
+    end
 
 jtag_state_t state, next_state;
 jtag_instruction_t ir;
 dtmcs_t dtmcs;
+
+always_comb begin
+    dtmcs = '0;
+    dtmcs.version = 1;
+    dtmcs.abits = 7;
+    dtmcs.dmistat = dmistat;
+    dtmcs.idle = 7; // Wait a lot
+end
 
 assign tdo_en = (state == SHIFT_DR || state == SHIFT_IR);
 
@@ -158,46 +125,19 @@ always_ff @(negedge tclk, negedge trst)
                     IDCODE, DTM, DMI: begin
                         tdo <= dr[0];
                     end
-                    BYPASS: begin
-                        tdo <= bypass;
-                    end
-                    default: tdo <= 0;
+                    default: tdo <= bypass;
                 endcase
             end
             default:;
         endcase
 
-logic [40:0] dr_ff1, dr_ff2;
-
-always @(posedge clk) begin
-    dr_ff1 <= dr;     // First sync stage
-    dr_ff2 <= dr_ff1; // Second sync stage
-end
-
-always_comb {dmi_address, dmi_data_o, dmi_op} = dr_ff2;
-
-logic [33:2] dmi_data_last_trn;
-always_ff @(posedge clk) begin
-    if (dmi_finish)
-        dmi_data_last_trn <= dmi_data_i;
-end
-
 always_ff @(negedge tclk, negedge trst)
     if (!trst) begin
         ir <= IDCODE;
-        dtmcs.version <= 1;
-        dtmcs.abits <= 7;
-        //dtmcs.dmistat <= NOERROR;
-        dtmcs.idle <= 3; // Wait a lot
     end else
         case(state)
             TEST_LOGIC_RESET: ir <= IDCODE;
             UPDATE_IR: ir <= jtag_instruction_t'(ir_shift);
-            UPDATE_DR: case(ir)
-                //DTM: dtmcs[17:16] <= dr[17:16]; // only writable fields
-                //DMI: {dmi_address, dmi_data_o, dmi_op} <= dr; // another fsm starts the transaction // always update dmi
-                default:;
-            endcase
             default:;
         endcase
 
@@ -208,12 +148,12 @@ always_ff @(posedge tclk, negedge trst)
     else
         if (state == UPDATE_DR && ir == DTM && (dr[17:16] != 0)) // dmireset or dmihardreset
             dmistat <= NOERROR;
-        else if (dmistat != 0) // first error only (sticky)
+        else if (dmistat == NOERROR) // first error only (sticky)
             if (state == CAPTURE_DR && ir == DMI)
                 dmistat <= dmi_error;
 
 dmistat_e dmi_error;
-always_comb dmi_error = fsm_state_e'(fsm_state_ff2) == IDLE ? NOERROR : STILL_IN_PROGRESS;
+always_comb dmi_error = dmi_busy ? STILL_IN_PROGRESS : NOERROR;
 
 always_ff @(posedge tclk or negedge trst) begin
     if (!trst) begin
@@ -232,9 +172,8 @@ always_ff @(posedge tclk or negedge trst) begin
             CAPTURE_DR: begin
                 case(ir)
                     IDCODE: dr <= {9'b0, IDCODE_VALUE};
-                    DTM: dr <= {9'b0, {dtmcs[31:12], dmistat, dtmcs[9:0]}};
-                    DMI: dr <= {dmi_address, dmi_data_last_trn, dmi_error};
-                    BYPASS: bypass <= 0;
+                    DTM: dr <= {9'b0, dtmcs};
+                    DMI: dr <= {dmi_request[40:34], dmi_response, dmistat != NOERROR ? dmistat : dmi_error};
                     default: bypass <= 0;
                 endcase
             end
@@ -245,9 +184,6 @@ always_ff @(posedge tclk or negedge trst) begin
                     end
                     DMI: begin
                         dr <= {tdi, dr[7+33:1]};
-                    end
-                    BYPASS: begin
-                        bypass <= tdi;
                     end
                     default: bypass <= tdi; // Default to BYPASS
                 endcase
