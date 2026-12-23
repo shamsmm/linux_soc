@@ -1,18 +1,14 @@
-RVCORE_SOURCE = ./src/rv_core
-IC_SOURCE = ./src/interconnect
-FILES = ./src/rv_core/bus_if_types_pkg.sv
-FILES += ./src/rv_core/instructions.sv
-FILES += ./src/jtag.sv
-FILES += ./src/dm.sv
-FILES += ./src/dtm_jtag.sv
-FILES += $(filter-out ./src/rv_core/instructions.sv, $(filter-out ./src/rv_core/bus_if_types_pkg.sv, $(wildcard $(RVCORE_SOURCE)/*.sv)))
-FILES += $(wildcard $(IC_SOURCE)/*.sv)
-FILES += memory.sv memory_word.sv memory_wrapped.sv rom_wrapped.sv gpio_wrapped.sv top.sv jtag_test.sv
+# Tests and builds. Everything they produce stays in build/
+# Gowin's command line tool, set the path if it is not in PATH. The free Education edition is enough
+GW_SH ?= gw_sh
 
-export RVCORE_SOURCE
-export IC_SOURCE
-export FILES
-export TOP_MODULE = top
+.PHONY: test syn
+
+test:
+	test/run_riscv_tests.sh
+	test/run_board_test.sh
+	docs/linux_guide/repro/run.sh
 
 syn:
-	yosys syn.tcl
+	mkdir -p build/gowin
+	$(GW_SH) syn.tcl

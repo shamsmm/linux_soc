@@ -99,4 +99,8 @@ Warn : [riscv.cpu] We won't be able to execute fence instructions on this target
 
 ## Testing
 
-Need a way to test asm files with there respective sv test assertions
+`make test` runs everything, `make syn` builds the FPGA image. Both keep their output in `build/`. The separate commands are in `AGENTS.md` section 5.
+
+To test an asm file, put it in `test/isa/`, write 1 to `tohost` when it is right (see `traps.S`) and run `test/run_riscv_tests.sh <name>`.
+
+GDB on the simulated chip: `cd test && make opt-server`, then `openocd -f dpi_debug.cfg`, then `gdb -x debug.gdb`. It is slow, about half a second per memory access.

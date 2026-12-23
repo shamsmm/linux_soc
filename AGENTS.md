@@ -6,6 +6,8 @@ These are the rules for every AI agent in this repo (Claude Code, Antigravity or
 
 This SoC was started by hand, by people who want to understand it. The goal is for the humans to learn how a computer works, all the way up to Linux. A working chip that nobody here understands is a failure.
 
+> **Exception, decided by Shams on 2026-12-22:** agents clean up the bugs that already exist, without asking first, so that the humans start from solid ground. It covers only the bugs listed in the guide, not new features. It ends when a human marks the clean-up `done` in `STATUS.md`. From then on everything below applies again.
+
 **An agent may go ahead without asking only when the work is both:**
 
 1. **Decided by the spec:** a RISC-V, Wishbone or JTAG spec, or an *agreed* contract in `docs/agents/CONTRACTS.md`, leaves one correct answer, and you can cite the section.
@@ -70,17 +72,22 @@ Target board: Tang Nano 9K (GW1NR-9C), 8,640 LUT4. Logic space is tight, so ment
 ## 5. Checks
 
 ```sh
-docs/linux_guide/repro/run.sh                        # RTL as it is now. Fails until Wave 1 is done
-WORD_ONLY=1 docs/linux_guide/repro/run.sh --core     # copy of the RTL with the candidate core patch
-cd test && make simulate                             # directed testbench
+make test                    # everything below except the directed testbench, about half a minute
+test/run_riscv_tests.sh      # official rv32ui and rv32mi, and our own test/isa programs
+test/run_board_test.sh       # the FPGA top through its JTAG pins, clock divider included
+docs/linux_guide/repro/run.sh    # random programs, interrupt and halt timing
+cd test && make simulate     # directed testbench, with waveforms
+make syn                     # FPGA image, area and timing. About a minute
 ```
 
 `make simulate` needs `test/Makefile.local`, which git ignores. Create it with `TOP_MODULE=top` and `AS_SRC=<file>.asm`.
 
-- Run the repro kit before and after every RTL change, and report both results.
+- Run `make test` before and after every RTL change, and report both results.
+- When you fix a bug, put it back in a copy and check that a test fails.
+- Run all tests and simulations inside this repo and keep their output in `build/` (ignored by git). Never work in `/tmp` or another folder that gets deleted.
 - Report failures as they are, with the output. Never write "works" for something you did not run.
 - Say whether a result comes from simulation, from the board or only from reading the code.
-- `test/` has its own copies of the RAM, ROM and GPIO wrappers. A pass there does not prove that the FPGA versions in `src/` work (bug T3).
+- Simulation runs the FPGA wrappers in `src/`. Only the Gowin primitives below them are models (`test/models/`). The old copies `test/memory*.sv`, `test/rom_wrapped.sv` and `test/gpio_wrapped.sv` are not used any more.
 
 ## 6. Git
 

@@ -25,10 +25,13 @@ To change a file in the other lane, ask its owner.
 
 `master_bus_if` and `slave_bus_if` in `src/rv_core/bus_if.sv`.
 
-- `bstart` marks the start of a transfer. `addr`, `wdata`, `tsize` and `ttype` stay stable until `bdone`.
-- The slave answers with `bdone`, and with `rdata` in the same cycle for a read.
-- `ss` comes from `addr[31:28]`.
-- Known gaps: no byte enables (S1), no error reply (S13), and the CLINT ignores `bstart` (D3).
+- A master raises `breq` and keeps it up until it is done. It starts only while it has `bgnt`. The core and the debug module share the D-bus, the core wins a tie.
+- `bstart` marks the start of a transfer. `addr`, `wdata`, `tsize` and `ttype` stay stable until the answer.
+- The slave answers with `bdone`, and with `rdata` in the same cycle for a read, or with `berror`. Nothing changes on `berror`. Every access gets an answer: the interconnect gives `berror` for unmapped addresses.
+- Bytes and halfwords are always in the low bits of `wdata` and `rdata`. The slave moves them to their place.
+- Masters check alignment, a misaligned access never reaches the bus.
+- `ss` comes from `addr[31:28]`. The slave checks the rest of the address. The CLINT takes only word accesses.
+- Only the I-bus reaches the ROM, so loads cannot read it.
 
 This bus is replaced in Wave 2. Do not extend it.
 
@@ -50,7 +53,7 @@ This bus is replaced in Wave 2. Do not extend it.
 |---|---|---|
 | Boot ROM | `0x2000_0000` | `0x0000_1000` |
 | CLINT | `0xE200_0000` | `0x0200_0000` |
-| PLIC | `0xD000_0000`, decoded but not built | `0x0C00_0000` |
+| PLIC | not built, `0xD000_0000` gives `berror` | `0x0C00_0000` |
 | UART | none | `0x1000_0000` |
 | GPIO | `0x3000_0000` | `0x1000_1000` |
 | RAM | `0xF000_0000`, 16 KB | `0x8000_0000` |
@@ -76,3 +79,4 @@ Known violations are bugs with an ID in the guide. A deliberate departure needs 
 | Date | Change | Agreed by |
 |---|---|---|
 | 2026-12-22 | First draft | Nobody yet |
+| 2026-12-22 | C2 and C4 describe the bus after the bug clean-up. The code already follows C5 | Nobody yet, part of Q6 |

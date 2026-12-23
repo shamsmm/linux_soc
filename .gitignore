@@ -9,3 +9,6 @@ openocd*.log
 
 # Gowin IP generator output
 src/fifo_hs/temp/
+
+# All simulation and test output is kept here (never in /tmp)
+/build/
