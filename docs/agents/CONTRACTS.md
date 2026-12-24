@@ -37,7 +37,7 @@ This bus is replaced in Wave 2. Do not extend it.
 
 ## C3: Wishbone (proposed)
 
-1. Wishbone B4, classic cycles, 32-bit address and data, 8-bit granularity. No pipelined mode.
+1. Wishbone B4, classic cycles, 32-bit address and data, 8-bit granularity. No pipelined mode. **Open, see Q9 in `STATUS.md`:** this limits fetching to one instruction every two cycles.
 2. `SEL[3:0]` picks the bytes. The master puts store data on the right lanes, and picks and extends load data.
 3. The master holds `CYC`, `STB`, `ADR`, `DAT`, `SEL` and `WE` stable until `ACK` or `ERR`. A slave may take any number of cycles.
 4. A slave changes state only when `CYC`, `STB` and `WE` are all high, once per `ACK`.
@@ -79,4 +79,5 @@ Known violations are bugs with an ID in the guide. A deliberate departure needs 
 | Date | Change | Agreed by |
 |---|---|---|
 | 2026-12-22 | First draft | Nobody yet |
+| 2026-12-24 | C3 rule 1 marked as an open question (Q9) | Nobody yet |
 | 2026-12-22 | C2 and C4 describe the bus after the bug clean-up. The code already follows C5 | Nobody yet, part of Q6 |

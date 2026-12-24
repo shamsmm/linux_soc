@@ -5,17 +5,35 @@ This is the repo containing JTAG transport layer, top module for the FPGA I use,
 
 ### Structure
 
+| Path | What it is |
+|---|---|
+| `src/rv_core/` | The RV32I core (submodule) |
+| `src/interconnect/` | Bus decode and arbiter (submodule) |
+| `src/` | RAM, ROM, GPIO, debug module, JTAG, SoC and FPGA top |
+| `test/` | Testbenches and test programs (submodule) |
+| `docs/linux_guide/index.html` | Diagrams, bug details and roadmap. It describes the chip as it was before the December 2026 clean-up |
+
+Clone with `git clone --recurse-submodules`, or run `git submodule update --init` after a pull.
+
+**Working on it?** Read `AGENTS.md` (rules, also for AI agents), then `STATUS.md` (what is done and what is next), then the newest note in `docs/agents/handovers/`.
+
+### State
+
+Runs at 27 MHz on a Tang Nano 9K and passes the official `rv32ui` and `rv32mi` tests there, except five that need features we don't have yet. Next is moving every bus to Wishbone.
+
 ## Features
 ### Completed
 - Hazard-free pipelined RISC-V (5 stages with data forwarding)
 - Synthesisable System Verilog (more readable)
 - Simple Bus Interface (easy to add more peripherals)
 - JTAG Debug Transport
+- JTAG Debug Module (GDB can load, step and set breakpoints)
 - CLIT interrupts
+- Precise traps, bus errors and misaligned accesses included
 ### In-progress
-- JTAG Debug Module
-- Interrupts from PLIC
+- Wishbone everywhere
 ### To-Do
+- Interrupts from PLIC
 - M extension (RISC-V spec.)
 - AMO extension (RISC-V spec.)
 - Branch prediction
