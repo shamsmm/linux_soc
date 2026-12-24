@@ -15,16 +15,10 @@ module top(
 );
 
 bit clk;
-//assign clk = sysclk; // 27MHz
+assign clk = sysclk; // 27MHz
 logic rst_n;
 logic ndmreset;
 assign rst_n = !ndmreset & sysrst_n;
-
-Gowin_CLKDIV divider0 (
-    .clkout(clk), //output clkout
-    .hclkin(sysclk), //input hclkin
-    .resetn(sysrst_n) //input resetn. Not ndmreset: the debug module needs this clock to clear it
-);
 
 soc soc(.*); // The SoC
 
